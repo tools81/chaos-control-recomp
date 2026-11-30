@@ -23,9 +23,11 @@
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
 
-/* GET https://<host><path>; returns a malloc'd body (NUL terminated) */
+/* GET https://<host><path>; returns a malloc'd body (NUL terminated).
+   With location != NULL redirects are not followed: a redirect's target is
+   copied there (2048 wide chars) and NULL is returned. */
 static char *http_get(const wchar_t *host, const wchar_t *path, const char *token, const wchar_t *accept,
-                      size_t *out_len) {
+                      size_t *out_len, wchar_t *location) {
     char *body = NULL;
     size_t len = 0;
     HINTERNET ses = WinHttpOpen(L"ChaosControlRecomp/" APP_VERSION_W, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -36,7 +38,7 @@ static char *http_get(const wchar_t *host, const wchar_t *path, const char *toke
     HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", path, NULL, WINHTTP_NO_REFERER,
                                              WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : NULL;
     if (req) {
-        DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        DWORD redir = location ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER : WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
         WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof redir);
         wchar_t hdr[512];
         int n = swprintf(hdr, 512, L"Accept: %ls\r\nX-GitHub-Api-Version: 2022-11-28\r\n", accept);
@@ -45,7 +47,12 @@ static char *http_get(const wchar_t *host, const wchar_t *path, const char *toke
             WinHttpReceiveResponse(req, NULL)) {
             DWORD status = 0, sz = sizeof status;
             WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
-            if (status == 200) {
+            if (location && status >= 300 && status < 400) {
+                DWORD lsz = 2048 * sizeof(wchar_t);
+                location[0] = 0;
+                WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, location, &lsz,
+                                    WINHTTP_NO_HEADER_INDEX);
+            } else if (status == 200) {
                 for (;;) {
                     DWORD avail = 0, got = 0;
                     if (!WinHttpQueryDataAvailable(req, &avail) || !avail) break;
@@ -90,10 +97,12 @@ static void parse_ver(const char *s, int v[3]) {
     sscanf(s, "%d.%d.%d", &v[0], &v[1], &v[2]);
 }
 
+int g_update_test;     /* --update-test: pretend to be 0.0.0, download only, install nothing */
+
 static int newer(const char *tag) {
     int a[3], b[3];
     parse_ver(tag, a);
-    parse_ver(APP_VERSION, b);
+    parse_ver(g_update_test ? "0.0.0" : APP_VERSION, b);
     for (int i = 0; i < 3; i++) if (a[i] != b[i]) return a[i] > b[i];
     return 0;
 }
@@ -101,7 +110,7 @@ static int newer(const char *tag) {
 int check_for_update(const char *token) {
     wchar_t path[256];
     swprintf(path, 256, L"/repos/%hs/%hs/releases/latest", APP_REPO_OWNER, APP_REPO_NAME);
-    char *js = http_get(L"api.github.com", path, token, L"application/vnd.github+json", NULL);
+    char *js = http_get(L"api.github.com", path, token, L"application/vnd.github+json", NULL, NULL);
     if (!js) { LOG("update: no release information (offline, or a private repository without a token)"); return 0; }
     char tag[64];
     if (json_str(js, "tag_name", tag, sizeof tag) || !newer(tag)) {
@@ -127,7 +136,7 @@ int check_for_update(const char *token) {
     char msg[256];
     snprintf(msg, sizeof msg, "%s %s is available (you have %s).\n\nDownload and install it now?",
              GAME_TITLE, tag, APP_VERSION);
-    if (MessageBoxA(NULL, msg, GAME_TITLE " update", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+    if (!g_update_test && MessageBoxA(NULL, msg, GAME_TITLE " update", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
 
     const char *host_s = strstr(api_url, "://");
     if (!host_s) return 0;
@@ -137,8 +146,31 @@ int check_for_update(const char *token) {
     wchar_t whost[128], wpath[512];
     swprintf(whost, 128, L"%.*hs", (int)(path_s - host_s), host_s);
     swprintf(wpath, 512, L"%hs", path_s);
+    /* the asset URL redirects to a download host that must not receive the
+       GitHub token: follow the redirect without it */
     size_t zlen = 0;
-    char *zip = http_get(whost, wpath, token, L"application/octet-stream", &zlen);
+    static wchar_t loc[2048];
+    loc[0] = 0;
+    char *zip = http_get(whost, wpath, token, L"application/octet-stream", &zlen, loc);
+    if (!zip && loc[0]) {
+        URL_COMPONENTS uc;
+        wchar_t h2[256], p2[2048], x2[2048];
+        memset(&uc, 0, sizeof uc);
+        uc.dwStructSize = sizeof uc;
+        uc.lpszHostName = h2; uc.dwHostNameLength = 256;
+        uc.lpszUrlPath = p2; uc.dwUrlPathLength = 2048;
+        uc.lpszExtraInfo = x2; uc.dwExtraInfoLength = 2048;
+        if (WinHttpCrackUrl(loc, 0, 0, &uc)) {
+            static wchar_t full[4096];
+            swprintf(full, 4096, L"%ls%ls", p2, x2);
+            zip = http_get(h2, full, NULL, L"application/octet-stream", &zlen, NULL);
+        }
+    }
+    if (g_update_test) {
+        LOG("update test: release %s asset %s downloaded, %zu bytes", tag, name, zip ? zlen : 0);
+        free(zip);
+        return zip ? 1 : 0;
+    }
     if (!zip || zlen < 1024) {
         free(zip);
         MessageBoxA(NULL, "The update could not be downloaded. The game will start normally.", GAME_TITLE, MB_ICONWARNING);

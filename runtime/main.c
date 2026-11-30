@@ -156,6 +156,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--no-interp-sprites")) g_interp_sprites = 0;
         else if (!strcmp(argv[i], "--invincible")) g_invincible = 1;
         else if (!strcmp(argv[i], "--no-update")) no_update = 1;
+        else if (!strcmp(argv[i], "--update-test")) { extern int g_update_test; g_update_test = 1; }
         else if (!strcmp(argv[i], "--save-at") && i + 1 < argc) { extern int g_save_at, g_save_at_slot; sscanf(argv[++i], "%d:%d", &g_save_at, &g_save_at_slot); }
         else if (!strcmp(argv[i], "--load") && i + 1 < argc) { extern int g_load_slot; g_load_slot = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--portable")) { /* always portable: everything lives next to the exe */ }
@@ -174,6 +175,8 @@ int main(int argc, char **argv) {
     }
     LOG("%s %s", GAME_TITLE, APP_VERSION);
     load_ini();
+    { extern int g_update_test;
+      if (g_update_test) { check_for_update(cfg_token[0] ? cfg_token : getenv("CHAOSCONTROL_GH_TOKEN")); return 0; } }
     if (!g_headless && !no_update && cfg_update)
         check_for_update(cfg_token[0] ? cfg_token : getenv("CHAOSCONTROL_GH_TOKEN"));
     char img[1024];
