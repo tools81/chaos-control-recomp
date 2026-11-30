@@ -1,0 +1,27 @@
+{
+  "title": "Chaos Control",
+  "exe_name": "chaoscontrol",
+  "modules": [
+    {
+      "file": "cdi_cc",
+      "base": "0x100000",
+      "extra_entries": [
+        "0x1084a8",
+        "0x1084d4",
+        "0x10a89e",
+        "0x10a8b2",
+        "0x1084a6",
+        "0x10833c",
+        "0x10a9c6",
+        "0x10a9da",
+        "0x10aa6a",
+        "0x1068c2",
+        "0x103898"
+      ],
+      "a5_table": "auto",
+      "hooks": {
+        "0x100494": "hook_affsprasm"
+      }
+    }
+  ]
+}
