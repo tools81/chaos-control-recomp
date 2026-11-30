@@ -125,7 +125,10 @@ int check_for_update(const char *token) {
         const char *u = strstr(p, "\"url\"");
         if (!u) break;
         char url[512], nm[256];
-        if (json_str(u, "url", url, sizeof url) == 0 && json_str(u, "name", nm, sizeof nm) == 0) {
+        /* an asset object starts with its API url (.../releases/assets/<id>)
+           followed by its name; other "url" keys (the uploader) are skipped */
+        if (json_str(u, "url", url, sizeof url) == 0 && strstr(url, "/releases/assets/") &&
+            json_str(u, "name", nm, sizeof nm) == 0) {
             size_t L = strlen(nm);
             if (L > 4 && !_stricmp(nm + L - 4, ".zip")) { strcpy(api_url, url); strcpy(name, nm); }
         }
